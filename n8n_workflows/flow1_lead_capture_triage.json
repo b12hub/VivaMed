@@ -1,0 +1,547 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "path": "vivamed-leadgen",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "87c59178-173b-4ce9-93b4-3e432e9d0e2e",
+      "name": "Webhook - Meta Verify (GET)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        512,
+        1696
+      ],
+      "webhookId": "3917b43f-eb17-467d-a275-8c6d5be4fad7"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "699b33db-1b52-431d-8846-b61a6a9c1b7e",
+              "leftValue": "={{ $json.query[\"hub.verify_token\"] }}",
+              "rightValue": "={{ $env.META_VERIFY_TOKEN }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c8c2e1ba-ccc8-4c64-bcd3-6fbd4b26df8a",
+      "name": "IF - Verify Token Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        1696
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query[\"hub.challenge\"] }}",
+        "options": {}
+      },
+      "id": "0fd432e0-d059-4e6c-af0b-4517d80519e5",
+      "name": "Respond - Challenge OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        928,
+        1616
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "Forbidden - invalid verify token",
+        "options": {
+          "responseCode": 403
+        }
+      },
+      "id": "da26702d-ac6d-4891-8e3a-f00f34280f1d",
+      "name": "Respond - Forbidden",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        928,
+        1808
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vivamed-leadgen",
+        "options": {
+          "responseData": "EVENT_RECEIVED"
+        }
+      },
+      "id": "d79b60cc-edae-4189-b7f2-6dd6a42153bc",
+      "name": "Webhook - Meta Lead Notification (POST)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        512,
+        2016
+      ],
+      "webhookId": "4472a468-4ea1-45ac-97b1-821531bae60e"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extracts one item per leadgen_id from Meta's (possibly batched) webhook payload\nconst output = [];\n\nfor (const item of $input.all()) {\n  const body = item.json.body || {};\n  const entries = body.entry || [];\n\n  for (const entry of entries) {\n    const changes = entry.changes || [];\n    for (const change of changes) {\n      if (change.field !== 'leadgen') continue;\n      const value = change.value || {};\n      if (!value.leadgen_id) continue;\n\n      output.push({\n        json: {\n          leadgen_id: value.leadgen_id,\n          ad_id: value.ad_id || null,\n          adgroup_id: value.adgroup_id || null,\n          campaign_id: value.campaign_id || null,\n          form_id: value.form_id || null,\n          page_id: value.page_id || entry.id || null,\n          received_at: new Date().toISOString()\n        }\n      });\n    }\n  }\n}\n\nif (output.length === 0) {\n  throw new Error('No valid leadgen_id found in webhook payload');\n}\n\nreturn output;\n"
+      },
+      "id": "bc92b41b-06f5-4dcf-8a7b-ff38e16cc2b4",
+      "name": "Code - Extract Leadgen IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        736,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.facebook.com/v23.0/{{ $json.leadgen_id }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "field_data,created_time,ad_id,form_id,campaign_id,adset_id"
+            },
+            {
+              "name": "access_token",
+              "value": "={{ $env.META_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9f10ccde-a81c-4a81-81c5-d6b9375cf308",
+      "name": "HTTP Request - Meta Fetch Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Parses Meta field_data array into a clean, flat lead object\nconst data = $input.item.json;\nconst fieldMap = {};\n\nfor (const f of (data.field_data || [])) {\n  const key = (f.name || '').toLowerCase();\n  const value = (f.values && f.values[0]) || '';\n  fieldMap[key] = value;\n}\n\nconst name = fieldMap['full_name'] || fieldMap['name']\n  || `${fieldMap['first_name'] || ''} ${fieldMap['last_name'] || ''}`.trim()\n  || 'Unknown';\nconst phone = fieldMap['phone_number'] || fieldMap['phone'] || '';\nconst email = fieldMap['email'] || '';\nconst question = fieldMap['question'] || fieldMap['message']\n  || fieldMap['what_brings_you_in?'] || fieldMap['symptoms'] || '';\n\nreturn {\n  json: {\n    leadgen_id: data.id,\n    name,\n    phone,\n    email,\n    question,\n    campaign_id: data.campaign_id || null,\n    adset_id: data.adset_id || null,\n    ad_id: data.ad_id || null,\n    created_time: data.created_time || new Date().toISOString()\n  }\n};\n"
+      },
+      "id": "3173667b-49c4-44b4-967e-e80270f7354c",
+      "name": "Code - Parse Lead Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Calls OpenAI directly via this.helpers.httpRequest (sandbox-safe, no fetch/axios)\nconst lead = $input.item.json;\n\nconst systemPrompt = `You are a medical intake triage assistant for VivaMed, a multidisciplinary clinic.\nClassify the patient's question into exactly one department: \"Laboratory\", \"Massage\", \"Hijama\", or \"General Therapy\".\nAssess urgency as \"Low\", \"Medium\", or \"High\".\nRespond ONLY with valid JSON in this exact shape, no markdown, no extra text:\n{\"department\": string, \"urgency\": string, \"confidence\": number (0-100), \"summary\": string}`;\n\nconst userPrompt = `Patient name: ${lead.name}\nPatient question: ${lead.question || '(no question provided)'}`;\n\nlet aiResult;\n\ntry {\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'https://api.openai.com/v1/chat/completions',\n    headers: {\n      'Authorization': `Bearer ${$env.OPENAI_API_KEY}`,\n      'Content-Type': 'application/json'\n    },\n    body: {\n      model: 'gpt-4o-mini',\n      temperature: 0.2,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    },\n    json: true\n  });\n\n  const content = response.choices[0].message.content;\n  const parsed = JSON.parse(content);\n\n  aiResult = {\n    department: parsed.department || 'General Therapy',\n    urgency: parsed.urgency || 'Medium',\n    confidence: Number(parsed.confidence) || 0,\n    summary: parsed.summary || ''\n  };\n} catch (error) {\n  // Fail-safe: force manual review instead of crashing the workflow\n  aiResult = {\n    department: 'General Therapy',\n    urgency: 'Medium',\n    confidence: 0,\n    summary: `AI triage failed: ${error.message}`,\n    ai_error: true\n  };\n}\n\nreturn { json: { ...lead, ...aiResult } };\n"
+      },
+      "id": "26a9853e-b197-4a9e-a240-d8545458dc9b",
+      "name": "Code - OpenAI Triage Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "9287df53-d70d-4b3e-8d8b-a5fe6dc5b6e2",
+              "leftValue": "={{ $json.confidence }}",
+              "rightValue": 80,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fde08fe5-086a-4bd6-a874-cf1815899ce8",
+      "name": "IF - Confidence > 80",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9e3d6aae-2267-45bf-9c80-6dd09e9540c2",
+              "name": "review_needed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "527a26e3-e7e2-49b9-abcf-0da98834d5e7",
+              "name": "routing_status",
+              "value": "Auto-Routed",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b1a9f796-0c98-40b4-8594-c887f9fba281",
+      "name": "Set - Tag Auto-Routed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1856,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5b343d5b-bc8d-4741-a25c-b4a95c833de3",
+              "name": "review_needed",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "1f425529-d549-40b6-89f8-5abc5ea15f93",
+              "name": "routing_status",
+              "value": "Manual Review Required",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "645dec20-4de6-4ae8-a5b5-f4fa2fb9f4fa",
+      "name": "Set - Tag Manual Review",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1856,
+        2144
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Odoo integration via JSON-RPC, using this.helpers.httpRequest only (no fetch/axios)\nconst lead = $input.item.json;\n\nconst ODOO_URL ='https://vivamed.odoo.com'\nconst ODOO_DB = 'vivamed';\nconst ODOO_USERNAME = 'Not Hero';\nconst ODOO_API_KEY = 'b998035362e714c15e72d9f7798b136e9d74d9bd';\n\nconst odooCall = async (service, method, args) => {\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: `${ODOO_URL}/jsonrpc`,\n    headers: { 'Content-Type': 'application/json' },\n    body: { jsonrpc: '2.0', method: 'call', params: { service, method, args } },\n    json: true\n  });\n  if (response.error) {\n    throw new Error(response.error.data?.message || JSON.stringify(response.error));\n  }\n  return response.result;\n};\n\ntry {\n  const uid = await odooCall('common', 'login', [ODOO_DB, ODOO_USERNAME, ODOO_API_KEY]);\n  if (!uid) throw new Error('Odoo authentication failed - check ODOO_DB / ODOO_USERNAME / ODOO_API_KEY');\n\n  // Resolve Odoo utm.campaign via the Meta campaign_id stored in custom field x_meta_campaign_id\n  let utmCampaignId = false;\n  if (lead.campaign_id) {\n    const campaigns = await odooCall('object', 'execute_kw', [\n      ODOO_DB, uid, ODOO_API_KEY, 'utm.campaign', 'search_read',\n      [[['x_meta_campaign_id', '=', String(lead.campaign_id)]]],\n      { fields: ['id'], limit: 1 }\n    ]);\n    if (campaigns && campaigns.length) utmCampaignId = campaigns[0].id;\n  }\n\n  const leadPayload = {\n    name: `[${lead.department}] ${lead.name}`,\n    contact_name: lead.name,\n    phone: lead.phone,\n    email_from: lead.email || false,\n    description: lead.summary,\n    priority: lead.urgency === 'High' ? '3' : (lead.urgency === 'Medium' ? '2' : '1'),\n    campaign_id: utmCampaignId || false,\n    x_service_department: lead.department,\n    x_ai_confidence: lead.confidence,\n    x_ai_urgency: lead.urgency,\n    x_review_needed: lead.review_needed\n  };\n\n  const odooLeadId = await odooCall('object', 'execute_kw', [\n    ODOO_DB, uid, ODOO_API_KEY, 'crm.lead', 'create', [leadPayload]\n  ]);\n\n  return { json: { ...lead, odoo_success: true, odoo_lead_id: odooLeadId } };\n} catch (error) {\n  // Fail-fast without crashing: emit a clean error JSON instead\n  return { json: { ...lead, odoo_success: false, odoo_error: error.message } };\n}\n"
+      },
+      "id": "161a0ba0-3737-42e3-ad81-c8707f11ee9d",
+      "name": "Code - Odoo Create CRM Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2096,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "4030bac6-c92a-4b17-a786-8391d133298a",
+              "leftValue": "={{ $json.odoo_success }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d20f9c03-f97e-4464-b677-4247e497d4da",
+      "name": "IF - Odoo Sync Success",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2320,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "# 🏥 *New Lead - VivaMed*\n## {{ $json.review_needed ? '⚠️ *NEEDS MANUAL REVIEW*' : '✅ Auto-Routed' }}\n\n👤 *Name:* {{ $json.name }}\n📞 *Phone:* {{ $json.phone }}\n🏷️ *Department:* {{ $json.department }}\n🔴 *Urgency:* {{ $json.urgency }}\n🎯 *AI Confidence:* {{ $json.confidence }}%\n\n# 📝 *Summary:* {{ $json.summary }}\n\nOdoo Lead ID: #{{ $json.odoo_lead_id }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "ff8dfa3a-f2e2-46a6-b2d2-beec9db4a7a8",
+      "name": "Telegram - Notify Reception",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2528,
+        1904
+      ],
+      "webhookId": "a527be30-8203-4baa-a686-fc40c986a77f",
+      "credentials": {
+        "telegramApi": {
+          "id": "8BF8bS16xigtA8fS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "# 🚨 *Odoo Sync Failed*\nLead: {{ $json.name }} ({{ $json.phone }})\nError: {{ $json.odoo_error }}\n\nPlease add this lead to Odoo CRM manually.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "aefd3e66-c0ea-4d69-a3cc-ed03862ff85e",
+      "name": "Telegram - Alert (Odoo Sync Failed)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2528,
+        2144
+      ],
+      "webhookId": "a0e0b94b-e3fc-4a85-8adf-f54c4aa443d1",
+      "credentials": {
+        "telegramApi": {
+          "id": "8BF8bS16xigtA8fS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "responses": {
+          "values": [
+            {}
+          ]
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        1344,
+        2224
+      ],
+      "id": "2d88d06b-4091-42fe-889b-231003e71f48",
+      "name": "OpenAI Triage Analysis",
+      "credentials": {
+        "openAiApi": {
+          "id": "LCurcVwcozoKXTGx",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - Meta Verify (GET)": {
+      "main": [
+        [
+          {
+            "node": "IF - Verify Token Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Verify Token Valid": {
+      "main": [
+        [
+          {
+            "node": "Respond - Challenge OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Forbidden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Meta Lead Notification (POST)": {
+      "main": [
+        [
+          {
+            "node": "Code - Extract Leadgen IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Extract Leadgen IDs": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Meta Fetch Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Meta Fetch Lead": {
+      "main": [
+        [
+          {
+            "node": "Code - Parse Lead Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Parse Lead Fields": {
+      "main": [
+        [
+          {
+            "node": "Code - OpenAI Triage Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - OpenAI Triage Analysis": {
+      "main": [
+        [
+          {
+            "node": "IF - Confidence > 80",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Confidence > 80": {
+      "main": [
+        [
+          {
+            "node": "Set - Tag Auto-Routed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Tag Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Tag Auto-Routed": {
+      "main": [
+        [
+          {
+            "node": "Code - Odoo Create CRM Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Tag Manual Review": {
+      "main": [
+        [
+          {
+            "node": "Code - Odoo Create CRM Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Odoo Create CRM Lead": {
+      "main": [
+        [
+          {
+            "node": "IF - Odoo Sync Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Odoo Sync Success": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Notify Reception",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram - Alert (Odoo Sync Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "4f14f7ac18668138c414d2238e63ec58a8710810d54692bc8249b8c7e0dbb820"
+  }
+}

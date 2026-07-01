@@ -1,0 +1,375 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "4ae28143-98d4-47d3-b076-5e60fd03af6f",
+      "name": "Schedule Trigger - Daily 07:00 Tashkent",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1136,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.facebook.com/v23.0/act_{{ $env.META_AD_ACCOUNT_ID }}/insights",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "level",
+              "value": "adset"
+            },
+            {
+              "name": "fields",
+              "value": "adset_id,adset_name,campaign_id,campaign_name,spend,cpc,cpp"
+            },
+            {
+              "name": "date_preset",
+              "value": "yesterday"
+            },
+            {
+              "name": "access_token",
+              "value": "={{ $env.META_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ede2c1f0-d012-4153-b6ff-78b821248c88",
+      "name": "HTTP Request - Meta AdSet Insights",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -896,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fetches yesterday's paid/closed appointments from Odoo via JSON-RPC\n// Uses this.helpers.httpRequest only (no fetch/axios) and never throws upward -\n// on failure it returns a single flagged item so the workflow keeps running.\nconst ODOO_URL ='https://vivamed.odoo.com'\nconst ODOO_DB = 'vivamed';\nconst ODOO_USERNAME = 'Not Hero';\nconst ODOO_API_KEY = 'b998035362e714c15e72d9f7798b136e9d74d9bd';\n\nconst odooCall = async (service, method, args) => {\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: `${ODOO_URL}/jsonrpc`,\n    headers: { 'Content-Type': 'application/json' },\n    body: { jsonrpc: '2.0', method: 'call', params: { service, method, args } },\n    json: true\n  });\n  if (response.error) {\n    throw new Error(response.error.data?.message || JSON.stringify(response.error));\n  }\n  return response.result;\n};\n\nconst now = new Date();\nconst yStart = new Date(now); yStart.setDate(now.getDate() - 1); yStart.setHours(0, 0, 0, 0);\nconst yEnd = new Date(now); yEnd.setDate(now.getDate() - 1); yEnd.setHours(23, 59, 59, 999);\nconst fmt = (d) => d.toISOString().slice(0, 19).replace('T', ' ');\n\ntry {\n  const uid = await odooCall('common', 'login', [ODOO_DB, ODOO_USERNAME, ODOO_API_KEY]);\n  if (!uid) throw new Error('Odoo authentication failed');\n\n  const orders = await odooCall('object', 'execute_kw', [\n    ODOO_DB, uid, ODOO_API_KEY, 'sale.order', 'search_read',\n    [[\n      ['date_order', '>=', fmt(yStart)],\n      ['date_order', '<=', fmt(yEnd)],\n      ['state', '=', 'sale']\n    ]],\n    { fields: ['id', 'name', 'amount_total', 'partner_id', 'opportunity_id', 'date_order'] }\n  ]);\n\n  if (!orders || orders.length === 0) return [];\n\n  const opportunityIds = [...new Set(orders.filter(o => o.opportunity_id).map(o => o.opportunity_id[0]))];\n\n  let leadsById = {};\n  if (opportunityIds.length) {\n    const leads = await odooCall('object', 'execute_kw', [\n      ODOO_DB, uid, ODOO_API_KEY, 'crm.lead', 'read',\n      [opportunityIds],\n      { fields: ['id', 'campaign_id', 'phone', 'email_from', 'contact_name'] }\n    ]);\n    leadsById = Object.fromEntries(leads.map(l => [l.id, l]));\n  }\n\n  const campaignOdooIds = [...new Set(\n    Object.values(leadsById).filter(l => l.campaign_id).map(l => l.campaign_id[0])\n  )];\n\n  let campaignsById = {};\n  if (campaignOdooIds.length) {\n    const campaigns = await odooCall('object', 'execute_kw', [\n      ODOO_DB, uid, ODOO_API_KEY, 'utm.campaign', 'read',\n      [campaignOdooIds],\n      { fields: ['id', 'name', 'x_meta_campaign_id'] }\n    ]);\n    campaignsById = Object.fromEntries(campaigns.map(c => [c.id, c]));\n  }\n\n  return orders.map(order => {\n    const lead = order.opportunity_id ? leadsById[order.opportunity_id[0]] : null;\n    const campaign = lead && lead.campaign_id ? campaignsById[lead.campaign_id[0]] : null;\n\n    return {\n      json: {\n        appointment_id: order.id,\n        appointment_ref: order.name,\n        amount: order.amount_total,\n        patient_name: (lead && lead.contact_name) || (order.partner_id && order.partner_id[1]) || 'Unknown',\n        phone: (lead && lead.phone) || '',\n        email: (lead && lead.email_from) || '',\n        campaign_meta_id: campaign ? campaign.x_meta_campaign_id : null,\n        campaign_name: campaign ? campaign.name : 'Unattributed',\n        event_time: Math.floor(new Date(order.date_order || now).getTime() / 1000)\n      }\n    };\n  });\n} catch (error) {\n  // Graceful degradation: never crash the loop - downstream nodes check `_fetch_error`\n  return [{ json: { _fetch_error: true, error: error.message } }];\n}\n"
+      },
+      "id": "ed339076-7cfc-4f48-aefa-42e5d0222a61",
+      "name": "Code - Odoo Fetch Paid Appointments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -896,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merges Meta spend (per adset) with Odoo revenue (per appointment), grouped by campaign\nconst allItems = $input.all();\n\n// Meta insight rows carry `spend`; Odoo appointment rows carry `amount`\nconst metaRows = allItems.filter(i => i.json.spend !== undefined).map(i => i.json);\nconst odooRows = allItems.filter(i => i.json.amount !== undefined).map(i => i.json);\n\nconst campaignSpend = {};\nfor (const row of metaRows) {\n  const cid = row.campaign_id;\n  if (!cid) continue;\n  if (!campaignSpend[cid]) {\n    campaignSpend[cid] = { campaign_id: cid, campaign_name: row.campaign_name, spend: 0, adset_ids: [] };\n  }\n  campaignSpend[cid].spend += parseFloat(row.spend || 0);\n  if (row.adset_id) campaignSpend[cid].adset_ids.push(row.adset_id);\n}\n\nconst campaignRevenue = {};\nfor (const row of odooRows) {\n  const cid = row.campaign_meta_id;\n  if (!cid) continue;\n  campaignRevenue[cid] = (campaignRevenue[cid] || 0) + parseFloat(row.amount || 0);\n}\n\nconst results = [];\nfor (const cid of Object.keys(campaignSpend)) {\n  const spend = campaignSpend[cid].spend;\n  const revenue = campaignRevenue[cid] || 0;\n  const roi = spend > 0 ? ((revenue - spend) / spend) * 100 : (revenue > 0 ? 100 : -100);\n\n  results.push({\n    json: {\n      campaign_id: cid,\n      campaign_name: campaignSpend[cid].campaign_name,\n      adset_ids: campaignSpend[cid].adset_ids,\n      spend: Number(spend.toFixed(2)),\n      revenue: Number(revenue.toFixed(2)),\n      roi_percentage: Number(roi.toFixed(2))\n    }\n  });\n}\n\nreturn results;\n"
+      },
+      "id": "4bbe94f4-6c53-4699-b573-87b35c6c0a80",
+      "name": "Code - Data Fusion & ROI Calc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -656,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Calls OpenAI directly via this.helpers.httpRequest to decide Pause vs Scale\nconst campaign = $input.item.json;\n\nconst systemPrompt = `You are a performance marketing analyst for a medical clinic.\nGiven a campaign's spend, revenue, and ROI percentage, decide whether to \"Pause\" or \"Scale\" the campaign.\nRules of thumb: ROI below 0% or spend with zero revenue generally warrants \"Pause\". Strong positive ROI warrants \"Scale\".\nRespond ONLY with valid JSON, no markdown: {\"decision\": \"Pause\" | \"Scale\", \"reason\": string}`;\n\nconst userPrompt = `Campaign: ${campaign.campaign_name}\nSpend: $${campaign.spend}\nRevenue: $${campaign.revenue}\nROI: ${campaign.roi_percentage}%`;\n\nlet decision;\ntry {\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'https://api.openai.com/v1/chat/completions',\n    headers: {\n      'Authorization': `Bearer ${$env.OPENAI_API_KEY}`,\n      'Content-Type': 'application/json'\n    },\n    body: {\n      model: 'gpt-4o-mini',\n      temperature: 0.1,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    },\n    json: true\n  });\n\n  const parsed = JSON.parse(response.choices[0].message.content);\n  decision = {\n    decision: parsed.decision === 'Pause' ? 'Pause' : 'Scale',\n    reason: parsed.reason || ''\n  };\n} catch (error) {\n  // Fail-safe default: never take a destructive action if AI analysis fails\n  decision = { decision: 'Scale', reason: `AI analysis failed, defaulting to no action: ${error.message}` };\n}\n\nreturn { json: { ...campaign, ...decision } };\n"
+      },
+      "id": "53d5b942-215d-48e7-9496-52f9a6908be7",
+      "name": "Code - OpenAI ROI Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "6f2b72e5-db12-4dd6-bb11-5f28ea1e789b",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "Pause",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9bcd2308-67c5-4b8e-a7de-11ee99b302ca",
+      "name": "IF - Decision Is Pause",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -224,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Pauses every underperforming adset within a flagged campaign\n// Uses this.helpers.httpRequest only (no fetch/axios); each call is individually\n// try/caught so one failed adset never aborts the rest of the loop.\nconst campaign = $input.item.json;\nconst results = [];\n\nfor (const adsetId of (campaign.adset_ids || [])) {\n  try {\n    const response = await this.helpers.httpRequest({\n      method: 'POST',\n      url: `https://graph.facebook.com/v23.0/${adsetId}`,\n      qs: { status: 'PAUSED', access_token: $env.META_ACCESS_TOKEN },\n      json: true\n    });\n    results.push({ adset_id: adsetId, success: true, response });\n  } catch (error) {\n    results.push({ adset_id: adsetId, success: false, error: error.message });\n  }\n}\n\nreturn { json: { ...campaign, pause_results: results } };\n"
+      },
+      "id": "31d4745b-65c6-4508-8447-bc0f6f3cfdfb",
+      "name": "Code - Meta Pause Underperforming AdSets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds the Meta Conversions API offline event batch with SHA256-hashed PII.\n// NOTE: requires the n8n instance env var NODE_FUNCTION_ALLOW_BUILTIN to include\n// 'crypto' or Code nodes cannot require() it (see README - Setup Requirements).\nconst crypto = require('crypto');\n\nconst sha256 = (value) => {\n  if (!value) return undefined;\n  return crypto.createHash('sha256').update(String(value).trim().toLowerCase()).digest('hex');\n};\n\nconst normalizePhone = (phone) => String(phone || '').replace(/[^\\d]/g, '');\n\nconst events = [];\n\nfor (const item of $input.all()) {\n  const row = item.json;\n  if (row._fetch_error) continue; // upstream Odoo fetch failed - nothing to report\n  if (!row.appointment_id) continue;\n\n  events.push({\n    event_name: 'Purchase',\n    event_time: row.event_time || Math.floor(Date.now() / 1000),\n    action_source: 'system_generated',\n    event_id: `vivamed_appt_${row.appointment_id}`,\n    user_data: {\n      ph: row.phone ? [sha256(normalizePhone(row.phone))] : undefined,\n      em: row.email ? [sha256(row.email)] : undefined\n    },\n    custom_data: {\n      currency: 'UZS',\n      value: row.amount,\n      content_name: row.campaign_name || 'Unattributed'\n    }\n  });\n}\n\nreturn [{ json: { events } }];\n"
+      },
+      "id": "45463f1b-99b9-47d3-a4cc-86cbaa1226d5",
+      "name": "Code - CAPI Payload Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -656,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sends the offline conversion batch to Meta CAPI via this.helpers.httpRequest\nconst payload = $input.first().json;\n\nif (!payload.events || payload.events.length === 0) {\n  return [{ json: { capi_success: true, skipped: true, reason: 'No paid appointments to report' } }];\n}\n\ntry {\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: `https://graph.facebook.com/v23.0/${$env.META_PIXEL_ID}/events`,\n    qs: { access_token: $env.META_ACCESS_TOKEN },\n    body: { data: payload.events, partner_agent: 'vivamed-n8n-v1' },\n    json: true\n  });\n\n  return [{ json: { capi_success: true, events_sent: payload.events.length, response } }];\n} catch (error) {\n  return [{ json: { capi_success: false, events_attempted: payload.events.length, error: error.message } }];\n}\n"
+      },
+      "id": "8c400e0a-6d06-4d01-8408-642cc173decd",
+      "name": "Code - CAPI Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "6d2643d2-8fa8-42d1-8b3d-6551dc9d097d",
+              "leftValue": "={{ $json.capi_success }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ea75c397-f8b3-482e-a67f-539e2c2ecd3c",
+      "name": "IF - CAPI Send Success",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -224,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "# 🚨 *Meta CAPI Send Failed*\n* Events attempted: * {{ $json.events_attempted }}\n* Error: *{{ $json.error }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "0182b256-b9fe-4ca8-9d70-8c56dba6f16a",
+      "name": "Telegram - Alert (CAPI Send Failed)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        480
+      ],
+      "webhookId": "a9e83167-cb21-4b47-ba5b-e8d2cb5ee605",
+      "credentials": {
+        "telegramApi": {
+          "id": "8BF8bS16xigtA8fS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "responses": {
+          "values": [
+            {}
+          ]
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        -496,
+        -16
+      ],
+      "id": "ca4298f4-81c4-4c6e-991e-c0c7d0604546",
+      "name": "OpenAI ROI Decision",
+      "credentials": {
+        "openAiApi": {
+          "id": "LCurcVwcozoKXTGx",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger - Daily 07:00 Tashkent": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Meta AdSet Insights",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code - Odoo Fetch Paid Appointments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Meta AdSet Insights": {
+      "main": [
+        [
+          {
+            "node": "Code - Data Fusion & ROI Calc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Odoo Fetch Paid Appointments": {
+      "main": [
+        [
+          {
+            "node": "Code - Data Fusion & ROI Calc",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code - CAPI Payload Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Data Fusion & ROI Calc": {
+      "main": [
+        [
+          {
+            "node": "Code - OpenAI ROI Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - OpenAI ROI Decision": {
+      "main": [
+        [
+          {
+            "node": "IF - Decision Is Pause",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Decision Is Pause": {
+      "main": [
+        [
+          {
+            "node": "Code - Meta Pause Underperforming AdSets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - CAPI Payload Builder": {
+      "main": [
+        [
+          {
+            "node": "Code - CAPI Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - CAPI Send": {
+      "main": [
+        [
+          {
+            "node": "IF - CAPI Send Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - CAPI Send Success": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Telegram - Alert (CAPI Send Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "4f14f7ac18668138c414d2238e63ec58a8710810d54692bc8249b8c7e0dbb820"
+  }
+}
